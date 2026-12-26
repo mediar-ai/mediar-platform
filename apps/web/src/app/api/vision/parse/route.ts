@@ -1,6 +1,6 @@
 import { geminiVertexConfig, vertexGeneration } from '@/lib/gemini-vertex';
 import { NextRequest, NextResponse } from 'next/server';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, type ThinkingLevel } from '@google/genai';
 import { trackLLMUsageAsync } from '@/lib/llm-tracking';
 import { getRedisClient } from '@/lib/redis-client';
 
@@ -197,7 +197,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { model: modelName, location } = vertexGeneration('gemini-2.5-pro');
+    const { model: modelName, location } = vertexGeneration('gemini-3.5-flash');
     const genAI = new GoogleGenAI({ vertexai: true, ...geminiVertexConfig(location) });
 
     console.log(`[Vision API] Calling ${modelName} for UI element detection...`);
@@ -223,7 +223,8 @@ export async function POST(request: NextRequest) {
         maxOutputTokens: 32768, // Vertex AI max for Gemini 3 Pro Preview
         responseMimeType: 'application/json',
         responseSchema: VISION_RESPONSE_SCHEMA,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        // Vertex supports MINIMAL ahead of the pinned SDK's enum.
+        thinkingConfig: { thinkingLevel: 'MINIMAL' as ThinkingLevel },
       },
     });
 
