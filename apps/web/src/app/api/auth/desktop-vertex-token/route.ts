@@ -1,87 +1,8 @@
+import { geminiVertexToken } from '@/lib/gemini-vertex';
 import { NextResponse } from 'next/server';
-import { SignJWT, importPKCS8 } from 'jose';
 import { validateDesktopToken } from '@/lib/auth/validateDesktopToken';
 
 export const dynamic = 'force-dynamic';
-
-interface ServiceAccountCredentials {
-  client_email: string;
-  private_key: string;
-  token_uri: string;
-}
-
-/**
- * Generate a 1-hour Google OAuth access token for Vertex AI
- * Uses service account credentials to generate token that desktop app
- * can use to call Vertex AI directly (for Gemini).
- *
- * Claude no longer routes through Vertex; it uses
- * /api/auth/desktop-anthropic-key for direct Anthropic access.
- */
-async function generateVertexAccessToken(): Promise<{
-  accessToken: string;
-  expiresAt: number;
-}> {
-  // Try direct credentials first (Vercel production)
-  const clientEmail = process.env.GOOGLE_CLIENT_EMAIL;
-  const privateKey = process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, '\n');
-
-  let credentials: ServiceAccountCredentials;
-
-  if (clientEmail && privateKey) {
-    credentials = {
-      client_email: clientEmail,
-      private_key: privateKey,
-      token_uri: 'https://oauth2.googleapis.com/token',
-    };
-  } else {
-    // Fallback to base64 credentials
-    const credentialsBase64 = process.env.GOOGLE_APPLICATION_CREDENTIALS_BASE64;
-    if (!credentialsBase64) {
-      throw new Error('Missing Google credentials configuration');
-    }
-
-    credentials = JSON.parse(
-      Buffer.from(credentialsBase64, 'base64').toString('utf-8')
-    );
-  }
-
-  // Create JWT assertion for token exchange
-  const now = Math.floor(Date.now() / 1000);
-  const expiresAt = now + 3600; // 1 hour (Google's max for JWT assertion)
-
-  const jwtKey = await importPKCS8(credentials.private_key, 'RS256');
-
-  const assertion = await new SignJWT({
-    scope: 'https://www.googleapis.com/auth/cloud-platform',
-  })
-    .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
-    .setIssuer(credentials.client_email)
-    .setSubject(credentials.client_email)
-    .setAudience(credentials.token_uri)
-    .setIssuedAt(now)
-    .setExpirationTime(expiresAt)
-    .sign(jwtKey);
-
-  // Exchange JWT for access token
-  const tokenResponse = await fetch(credentials.token_uri, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${assertion}`,
-  });
-
-  if (!tokenResponse.ok) {
-    const error = await tokenResponse.text();
-    throw new Error(`Token exchange failed: ${error}`);
-  }
-
-  const tokenData = await tokenResponse.json();
-
-  return {
-    accessToken: tokenData.access_token,
-    expiresAt: expiresAt * 1000, // Convert to milliseconds
-  };
-}
 
 /**
  * POST /api/auth/desktop-vertex-token
@@ -125,22 +46,22 @@ export async function POST(request: Request) {
     );
 
     // Generate 1-hour access token
-    const { accessToken, expiresAt } = await generateVertexAccessToken();
+    const { accessToken, expiresAt, project, location } = await geminiVertexToken();
 
     // Return token with Vertex AI configuration
     return NextResponse.json({
       accessToken,
       expiresAt,
-      project: process.env.GOOGLE_CLOUD_PROJECT || 'mediar-394022',
-      location: process.env.VERTEX_AI_LOCATION || 'us-central1',
+      project,
+      location,
       // Include user info for client-side logging
       userId: validation.userId,
       orgId: validation.orgId,
-    });
-  } catch (error) {
-    console.error('[VertexToken] Error generating token:', error);
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('[VertexToken] Token generation failed');
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Token generation failed' },
+      { error: 'Token generation failed' },
       { status: 500 }
     );
   }

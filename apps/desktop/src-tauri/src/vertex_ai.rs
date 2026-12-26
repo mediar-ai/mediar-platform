@@ -360,24 +360,29 @@ async fn get_vertex_token() -> Result<VertexTokenInfo, String> {
 // Vertex AI REST API
 // =============================================================================
 
-/// Map model name to actual Vertex AI model
-fn get_vertex_model_name(model: &str) -> &str {
+/// Resolve the model names persisted in desktop preferences before routing.
+fn get_vertex_model_name(model: &str) -> &'static str {
     match model {
-        "gemini-3-pro" | "gemini-3-pro-preview" | "gemini-pro-latest" => "gemini-pro-latest",
-        "gemini-2.5-pro" => "gemini-2.5-pro",
-        "gemini-2.5-flash" | _ => "gemini-2.5-flash",
+        "gemini-2.5-pro"
+        | "gemini-3-pro"
+        | "gemini-3-pro-preview"
+        | "gemini-pro-latest"
+        | "gemini-3.1-pro-preview" => "gemini-3.1-pro-preview",
+        "gemini-2.5-flash-lite" | "gemini-3.1-flash-lite" => "gemini-3.1-flash-lite",
+        // Includes gemini-2.5-flash, gemini-flash-latest and the default for unknown models.
+        _ => "gemini-3.5-flash",
     }
 }
 
-/// Check if model requires global endpoint
+/// The endpoint and thinking settings must use the resolved model.
 fn is_gemini3_model(model: &str) -> bool {
-    model.contains("gemini-3") || model == "gemini-pro-latest"
+    get_vertex_model_name(model).starts_with("gemini-3")
 }
 
 /// Build Vertex AI REST API URL
 fn build_vertex_url(project: &str, location: &str, model: &str) -> String {
     let mapped_model = get_vertex_model_name(model);
-    let is_global = is_gemini3_model(mapped_model);
+    let is_global = is_gemini3_model(model);
 
     let (domain, loc) = if is_global {
         (
@@ -834,7 +839,7 @@ pub async fn call_vertex_ai(request: VertexAIRequest) -> Result<VertexAIResponse
         report_llm_usage(
             token_info.user_id,
             token_info.org_id,
-            request.model.clone(),
+            get_vertex_model_name(&request.model).to_owned(),
             usage.prompt_token_count.unwrap_or(0),
             usage.candidates_token_count.unwrap_or(0),
             usage.cached_content_token_count.unwrap_or(0),
@@ -971,7 +976,7 @@ pub async fn call_vertex_ai_stream(
                 report_llm_usage(
                     token_info.user_id.clone(),
                     token_info.org_id.clone(),
-                    request.model.clone(),
+                    get_vertex_model_name(&request.model).to_owned(),
                     usage.prompt_token_count.unwrap_or(0),
                     usage.candidates_token_count.unwrap_or(0),
                     usage.cached_content_token_count.unwrap_or(0),
@@ -1254,52 +1259,51 @@ mod tests {
     }
 
     #[test]
-    fn test_build_vertex_url_flash_model() {
-        let url = build_vertex_url("my-project", "us-central1", "gemini-2.5-flash");
-
-        assert!(url.contains("us-central1-aiplatform.googleapis.com"));
-        assert!(url.contains("/projects/my-project/"));
-        assert!(url.contains("/locations/us-central1/"));
-        assert!(url.contains("gemini-2.5-flash"));
+    fn test_build_vertex_url_uses_token_project_and_global_endpoint() {
+        for (requested, deployed) in [
+            ("gemini-2.5-flash", "gemini-3.5-flash"),
+            ("gemini-2.5-pro", "gemini-3.1-pro-preview"),
+            ("gemini-pro-latest", "gemini-3.1-pro-preview"),
+            ("gemini-2.5-flash-lite", "gemini-3.1-flash-lite"),
+        ] {
+            assert_eq!(
+                build_vertex_url("token-project", "us-central1", requested),
+                format!(
+                    "https://aiplatform.googleapis.com/v1/projects/token-project/locations/global/publishers/google/models/{deployed}:generateContent"
+                )
+            );
+        }
     }
 
     #[test]
-    fn test_build_vertex_url_gemini3_uses_global() {
-        let url = build_vertex_url("my-project", "us-central1", "gemini-3-pro");
-
-        // Gemini 3 / pro-latest should use global endpoint
-        assert!(url.contains("aiplatform.googleapis.com"));
-        assert!(url.contains("/locations/global/"));
-        assert!(url.contains("gemini-pro-latest"));
+    fn test_vertex_model_aliases_and_fallback() {
+        for model in ["gemini-3-pro", "gemini-3-pro-preview", "gemini-pro-latest"] {
+            assert_eq!(get_vertex_model_name(model), "gemini-3.1-pro-preview");
+        }
+        assert_eq!(
+            get_vertex_model_name("gemini-flash-latest"),
+            "gemini-3.5-flash"
+        );
+        assert_eq!(get_vertex_model_name("unknown-model"), "gemini-3.5-flash");
     }
 
     #[test]
-    fn test_get_vertex_model_name_mapping() {
-        assert_eq!(
-            get_vertex_model_name("gemini-2.5-flash"),
-            "gemini-2.5-flash"
-        );
-        assert_eq!(get_vertex_model_name("gemini-2.5-pro"), "gemini-2.5-pro");
-        assert_eq!(get_vertex_model_name("gemini-3-pro"), "gemini-pro-latest");
-        assert_eq!(
-            get_vertex_model_name("gemini-3-pro-preview"),
-            "gemini-pro-latest"
-        );
-        assert_eq!(
-            get_vertex_model_name("gemini-pro-latest"),
-            "gemini-pro-latest"
-        );
-        // Unknown models default to flash
-        assert_eq!(get_vertex_model_name("unknown-model"), "gemini-2.5-flash");
+    fn test_vertex_current_model_names_are_preserved() {
+        for model in [
+            "gemini-3.5-flash",
+            "gemini-3.1-pro-preview",
+            "gemini-3.1-flash-lite",
+        ] {
+            assert_eq!(get_vertex_model_name(model), model);
+            assert!(is_gemini3_model(model));
+        }
     }
 
     #[test]
-    fn test_is_gemini3_model() {
-        assert!(is_gemini3_model("gemini-3-pro"));
-        assert!(is_gemini3_model("gemini-3-pro-preview"));
-        assert!(is_gemini3_model("gemini-pro-latest"));
-        assert!(!is_gemini3_model("gemini-2.5-flash"));
-        assert!(!is_gemini3_model("gemini-2.5-pro"));
+    fn test_vertex_thinking_uses_resolved_model() {
+        for model in ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-pro-latest"] {
+            assert!(is_gemini3_model(model));
+        }
     }
 
     #[test]

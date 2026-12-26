@@ -1,3 +1,4 @@
+import { geminiVertexConfig, vertexGeneration } from '@/lib/gemini-vertex';
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
 import { trackLLMUsageAsync } from '@/lib/llm-tracking';
@@ -196,32 +197,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Check for credentials
-    if (!process.env.GOOGLE_APPLICATION_CREDENTIALS_BASE64) {
-      console.error('[Vision API] GOOGLE_APPLICATION_CREDENTIALS_BASE64 not configured');
-      return NextResponse.json(
-        { error: 'Server configuration error: missing Google credentials' },
-        { status: 500 }
-      );
-    }
-
-    // Initialize Gemini
-    const credentialsJson = Buffer.from(
-      process.env.GOOGLE_APPLICATION_CREDENTIALS_BASE64,
-      'base64'
-    ).toString('utf-8');
-    const credentials = JSON.parse(credentialsJson);
-
-    const genAI = new GoogleGenAI({
-      vertexai: true,
-      project: process.env.GOOGLE_CLOUD_PROJECT || 'mediar-394022',
-      location: process.env.VERTEX_AI_LOCATION || 'us-central1',
-      googleAuthOptions: {
-        credentials,
-      },
-    });
-
-    const modelName = 'gemini-2.5-pro';
+    const { model: modelName, location } = vertexGeneration('gemini-2.5-pro');
+    const genAI = new GoogleGenAI({ vertexai: true, ...geminiVertexConfig(location) });
 
     console.log(`[Vision API] Calling ${modelName} for UI element detection...`);
 

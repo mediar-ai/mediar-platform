@@ -1,3 +1,4 @@
+import { geminiVertexToken } from '@/lib/gemini-vertex';
 /**
  * Vertex AI Text Embeddings for RPA Knowledgebase
  * Uses text-embedding-004 model (768 dimensions)
@@ -14,8 +15,7 @@ export async function generateEmbedding(
   dimensions: 256 | 512 | 768 = 768
 ): Promise<number[]> {
   try {
-    const project = process.env.GOOGLE_CLOUD_PROJECT || 'mediar-394022';
-    const location = process.env.VERTEX_AI_LOCATION || 'us-central1';
+    const { project, location, accessToken } = await geminiVertexToken();
 
     // Truncate to max length (20k chars = ~5k tokens)
     const truncatedText = text.slice(0, 20000);
@@ -27,7 +27,7 @@ export async function generateEmbedding(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${await getAccessToken()}`,
+          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           instances: [
@@ -72,8 +72,7 @@ export async function generateEmbeddingBatch(
   dimensions: 256 | 512 | 768 = 768
 ): Promise<number[][]> {
   try {
-    const project = process.env.GOOGLE_CLOUD_PROJECT || 'mediar-394022';
-    const location = process.env.VERTEX_AI_LOCATION || 'us-central1';
+    const { project, location, accessToken } = await geminiVertexToken();
 
     // Truncate all texts
     const truncatedTexts = texts.map((t) => t.slice(0, 20000));
@@ -91,7 +90,7 @@ export async function generateEmbeddingBatch(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${await getAccessToken()}`,
+          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           instances,
@@ -131,8 +130,7 @@ export async function generateQueryEmbedding(
   dimensions: 256 | 512 | 768 = 768
 ): Promise<number[]> {
   try {
-    const project = process.env.GOOGLE_CLOUD_PROJECT || 'mediar-394022';
-    const location = process.env.VERTEX_AI_LOCATION || 'us-central1';
+    const { project, location, accessToken } = await geminiVertexToken();
 
     const truncatedText = queryText.slice(0, 20000);
 
@@ -142,7 +140,7 @@ export async function generateQueryEmbedding(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${await getAccessToken()}`,
+          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           instances: [
@@ -174,59 +172,6 @@ export async function generateQueryEmbedding(
     console.error('❌ Failed to generate query embedding:', error);
     throw error;
   }
-}
-
-/**
- * Helper to get access token for Vertex AI
- */
-async function getAccessToken(): Promise<string> {
-  // Use GoogleAuth to get token
-  const { GoogleAuth } = await import('google-auth-library');
-  
-  // Detect credentials
-  const hasDirectCredentials = !!(
-    process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY
-  );
-  const hasBase64Credentials = !!process.env.GOOGLE_APPLICATION_CREDENTIALS_BASE64;
-
-  let auth: InstanceType<typeof GoogleAuth>;
-
-  if (hasDirectCredentials) {
-    auth = new GoogleAuth({
-      credentials: {
-        client_email: process.env.GOOGLE_CLIENT_EMAIL!,
-        private_key: process.env.GOOGLE_PRIVATE_KEY!.replace(/\\n/g, '\n'),
-      },
-      scopes: ['https://www.googleapis.com/auth/cloud-platform'],
-    });
-  } else if (hasBase64Credentials) {
-    const credentialsJson = Buffer.from(
-      process.env.GOOGLE_APPLICATION_CREDENTIALS_BASE64!,
-      'base64'
-    ).toString('utf-8');
-    const credentials = JSON.parse(credentialsJson);
-
-    auth = new GoogleAuth({
-      credentials: {
-        client_email: credentials.client_email,
-        private_key: credentials.private_key,
-      },
-      scopes: ['https://www.googleapis.com/auth/cloud-platform'],
-    });
-  } else {
-    auth = new GoogleAuth({
-      scopes: ['https://www.googleapis.com/auth/cloud-platform'],
-    });
-  }
-
-  const client = await auth.getClient();
-  const tokenResponse = await client.getAccessToken();
-  
-  if (!tokenResponse.token) {
-    throw new Error('Failed to get access token');
-  }
-
-  return tokenResponse.token;
 }
 
 /**

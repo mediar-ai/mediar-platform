@@ -1,3 +1,4 @@
+import { geminiVertexConfig, vertexGeneration } from '@/lib/gemini-vertex';
 import { GoogleGenAI, HarmCategory, HarmBlockThreshold } from '@google/genai';
 import { trackLLMUsageAsync, type LLMSource } from '@/lib/llm-tracking';
 
@@ -111,106 +112,15 @@ export async function withHealthMonitoring<T>(
   }
 }
 
-// Initialize Google GenAI with Vertex AI backend
-const getVertexAIConfig = (locationOverride?: string): GoogleGenAI => {
-  const project = process.env.GOOGLE_CLOUD_PROJECT || 'mediar-394022';
-  const location = locationOverride || process.env.VERTEX_AI_LOCATION || 'us-central1';
+const getVertexAIConfig = (locationOverride = 'global') =>
+  new GoogleGenAI({ vertexai: true, ...geminiVertexConfig(locationOverride) });
 
-  // Detect environment
-  const isVercel = process.env.VERCEL === '1';
-  const hasFileCredentials = !!process.env.GOOGLE_APPLICATION_CREDENTIALS;
-  const hasBase64Credentials = !!process.env.GOOGLE_APPLICATION_CREDENTIALS_BASE64;
-  const hasDirectCredentials = !!(process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY);
-
-  // Common scopes for Google Cloud Platform
-  const scopes = [
-    'https://www.googleapis.com/auth/cloud-platform',
-    'https://www.googleapis.com/auth/cloud-platform.read-only'
-  ];
-
-  // Method 1: File-based credentials (prioritize for local development)
-  if (hasFileCredentials && !isVercel) {
-    return new GoogleGenAI({
-      vertexai: true,
-      project,
-      location,
-      googleAuthOptions: {
-        scopes
-      }
-    });
-  }
-
-  // Method 2: Direct credentials (recommended for Vercel)
-  if (hasDirectCredentials) {
-    return new GoogleGenAI({
-      vertexai: true,
-      project,
-      location,
-      googleAuthOptions: {
-        credentials: {
-          client_email: process.env.GOOGLE_CLIENT_EMAIL!,
-          private_key: process.env.GOOGLE_PRIVATE_KEY!.replace(/\\n/g, '\n'),
-        },
-        scopes
-      }
-    });
-  }
-
-  // Method 3: Base64 credentials (fallback)
-  if (hasBase64Credentials) {
-    try {
-      const base64Credentials = process.env.GOOGLE_APPLICATION_CREDENTIALS_BASE64!;
-      const credentialsJson = Buffer.from(base64Credentials, 'base64').toString('utf-8');
-      const credentials = JSON.parse(credentialsJson);
-
-      // Validate required fields
-      if (!credentials.client_email || !credentials.private_key) {
-        throw new Error('Invalid credentials: missing client_email or private_key');
-      }
-
-      return new GoogleGenAI({
-        vertexai: true,
-        project,
-        location,
-        googleAuthOptions: {
-          credentials: {
-            client_email: credentials.client_email,
-            private_key: credentials.private_key,
-          },
-          scopes
-        }
-      });
-    } catch (error) {
-      console.error('❌ Failed to parse base64 credentials:', error);
-      throw new Error(`Invalid base64 credentials: ${error instanceof Error ? error.message : 'Unknown error'}`);
-    }
-  }
-
-  // Fallback: Default credentials
-  return new GoogleGenAI({
-    vertexai: true,
-    project,
-    location,
-    googleAuthOptions: {
-      scopes
-    }
-  });
-};
-
-// Create Google GenAI instance with Vertex AI backend
-let genAI: GoogleGenAI;
-
-try {
-  genAI = getVertexAIConfig();
-  // Google GenAI with Vertex AI backend initialized successfully
-} catch (error) {
-  console.error('❌ Failed to initialize Google GenAI:', error);
-  throw error;
-}
+let cachedClient: GoogleGenAI | undefined;
 
 // Export a compatible interface for existing code
 // Provides getGenerativeModel for backward compatibility
 export function getVertexGenAI() {
+  const genAI = cachedClient ??= getVertexAIConfig();
   return {
     // Direct access to the GenAI instance
     _client: genAI,
@@ -269,47 +179,7 @@ export function getVertexGenAI() {
 
 // Helper function to get the right model name for Vertex AI
 export function getVertexModelName(inputModelName: string): string {
-  // Map Google AI Studio model names to Vertex AI model names
-  const modelMap: Record<string, string> = {
-    // 🔥 STABLE MODELS (Production Ready - Latest Generation)
-    'gemini-2.5-pro': 'gemini-2.5-pro',
-    'gemini-2.5-pro-preview-06-05': 'gemini-2.5-pro', // Map preview to stable
-    'gemini-2.5-pro-preview-05-06': 'gemini-2.5-pro', // Map preview to stable
-    'gemini-2.5-pro-preview-03-25': 'gemini-2.5-pro', // Map preview to stable
-    
-    // 🔥 GEMINI PRO LATEST → maps to gemini-2.5-pro (gemini-pro-latest not available on Vertex AI)
-    'gemini-pro-latest': 'gemini-2.5-pro',
-    'gemini-3-pro': 'gemini-2.5-pro',
-    'gemini-3-pro-preview': 'gemini-2.5-pro',
-
-    'gemini-2.5-flash': 'gemini-2.5-flash',
-    'gemini-2.5-flash-preview-09-2025': 'gemini-2.5-flash-preview-09-2025', // Latest preview
-    'gemini-2.5-flash-preview-05-20': 'gemini-2.5-flash', // Map old preview to stable
-    'gemini-2.5-flash-preview-04-17': 'gemini-2.5-flash', // Map old preview to stable
-    
-    // 🧪 PREVIEW MODELS (Testing Only)
-    'gemini-2.5-flash-lite': 'gemini-2.5-flash-lite-preview-06-17',
-    'gemini-2.5-flash-lite-preview-06-17': 'gemini-2.5-flash-lite-preview-06-17',
-    
-    // 🏚️ LEGACY MODELS (Migrated to 2.5 - Deprecated by Google)
-    'gemini-2.0-flash': 'gemini-2.5-flash', // Migrate 2.0 to 2.5
-    'gemini-2.0-flash-001': 'gemini-2.5-flash', // Migrate 2.0 to 2.5
-    'gemini-2.0-flash-exp': 'gemini-2.5-flash', // Migrate experimental to stable 2.5
-    'gemini-2.0-flash-lite': 'gemini-2.5-flash', // Migrate 2.0 lite to 2.5
-    'gemini-2.0-flash-lite-001': 'gemini-2.5-flash', // Migrate 2.0 lite to 2.5
-    'gemini-1.5-pro': 'gemini-2.5-pro', // Migrate 1.5 to 2.5
-    'gemini-1.5-pro-002': 'gemini-2.5-pro', // Migrate 1.5 to 2.5
-    'gemini-1.5-flash': 'gemini-2.5-flash', // Migrate 1.5 to 2.5
-    'gemini-1.5-flash-002': 'gemini-2.5-flash', // Migrate 1.5 to 2.5
-  };
-  
-  const mappedModel = modelMap[inputModelName];
-
-  if (!mappedModel) {
-    throw new Error(`Unknown Vertex AI model: ${inputModelName}. Allowed models: ${Object.keys(modelMap).join(', ')}`);
-  }
-
-  return mappedModel;
+  return vertexGeneration(inputModelName).model;
 }
 
 // Get generative model name (for advanced usage)
@@ -464,9 +334,8 @@ export async function callVertexWithStructuredOutput(
   } = options;
 
   // Check if this is a Gemini 3 model - requires global endpoint
-  const mappedModelName = getVertexModelName(modelName);
-  const isGemini3 = mappedModelName.includes('gemini-3') || mappedModelName === 'gemini-pro-latest';
-  const location = isGemini3 ? 'global' : undefined;
+  const { model: mappedModelName, location } = vertexGeneration(modelName);
+  const isGemini3 = location === 'global';
 
   console.log('🚀 Using Vertex AI with structured output for model:', modelName);
   console.log(`🌍 Location: ${location || 'us-central1 (default)'}, isGemini3: ${isGemini3}`);
@@ -485,17 +354,18 @@ export async function callVertexWithStructuredOutput(
   reportProgress('Initializing Vertex AI');
 
   // Use location-specific GenAI instance for Gemini 3
-  const genAI = isGemini3 ? getVertexAIConfig('global') : getVertexGenAI()._client;
+  const genAI = getVertexGenAI()._client;
 
   // For Gemini 3, use the new SDK directly; for others, use the wrapper
+  const safetySettings = [
+    { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE },
+    { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE },
+    { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE },
+    { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE },
+  ];
   const model = isGemini3 ? null : getVertexGenAI().getGenerativeModel({
     model: modelName,
-    safetySettings: [
-      { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE },
-      { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE },
-      { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE },
-      { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE },
-    ],
+    safetySettings,
   });
 
   const fullPrompt = `${prompt}\n\nContext:\n${JSON.stringify(context, null, 2)}`;
@@ -538,6 +408,7 @@ export async function callVertexWithStructuredOutput(
           model: mappedModelName,
           contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
           config: {
+            safetySettings,
             responseMimeType,
             responseSchema,
           },
