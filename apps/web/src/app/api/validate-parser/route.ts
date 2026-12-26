@@ -1,4 +1,4 @@
-import { getVertexGenAI } from '@/lib/vertexai';
+import { getVertexGenAI, getVertexModelName } from '@/lib/vertexai';
 import { trackLLMUsageAsync } from '@/lib/llm-tracking';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -50,9 +50,8 @@ export async function POST(request: NextRequest) {
 
     // Use Vertex AI Gemini Flash for fast, intelligent validation
     const genAI = getVertexGenAI();
-    const model = genAI.getGenerativeModel({
-      model: 'gemini-2.5-flash', // Using 2.5 flash for better performance
-    });
+    const modelName = getVertexModelName('gemini-2.5-flash');
+    const model = genAI.getGenerativeModel({ model: modelName });
 
     const prompt = VALIDATION_PROMPT.replace('{PARSER_CODE}', parserCode);
 
@@ -60,21 +59,25 @@ export async function POST(request: NextRequest) {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
         temperature: 0.1, // Low temperature for consistent validation
-        maxOutputTokens: 500,
+        maxOutputTokens: 2048,
+        thinkingConfig: { thinkingLevel: 'MINIMAL' },
         responseMimeType: 'application/json',
       },
     });
 
     // Track LLM usage
     trackLLMUsageAsync({
-      model: 'gemini-2.5-flash',
+      model: modelName,
       inputTokens: result.response?.usageMetadata?.promptTokenCount || 0,
       outputTokens: result.response?.usageMetadata?.candidatesTokenCount || 0,
       source: 'parser_validation',
     });
 
     const response = result.response;
-    const text = response?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const text = (response?.candidates?.[0]?.content?.parts ?? [])
+      .filter((part) => !part.thought)
+      .map((part) => part.text ?? '')
+      .join('');
 
     try {
       const validation = JSON.parse(text);

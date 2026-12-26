@@ -1,3 +1,4 @@
+import { geminiVertexConfig, vertexGeneration } from '@/lib/gemini-vertex';
 import * as queryTools from '@/lib/execution-query-tools';
 import {
   loadTerminatorDocs,
@@ -153,7 +154,8 @@ export async function POST(request: Request) {
     const orgId = userData?.org_id;
 
     const body = await request.json();
-    const { messages, executionId, contextData, model = 'gemini-2.5-pro' } = body;
+    const { messages, executionId, contextData, model: requestedModel = 'gemini-2.5-pro' } = body;
+    const { model, location } = vertexGeneration(requestedModel, true);
 
     // Token usage accumulator for the entire conversation
     let totalPromptTokens = 0;
@@ -1407,48 +1409,7 @@ Answer the user's question helpfully and thoroughly by using the available tools
       `[Q&A API] Converted ${functionDeclarations.length} tools to FunctionDeclarations`
     );
 
-    // Initialize Vertex AI
-    const project =
-      process.env.GOOGLE_CLOUD_PROJECT ||
-      process.env.GOOGLE_VERTEX_PROJECT ||
-      process.env.GOOGLE_PROJECT_ID ||
-      'mediar-394022';
-    const location =
-      process.env.VERTEX_AI_LOCATION ||
-      process.env.GOOGLE_VERTEX_LOCATION ||
-      'us-central1';
-
-    let credentialsJson: string | undefined;
-    if (process.env.GOOGLE_APPLICATION_CREDENTIALS_BASE64) {
-      try {
-        credentialsJson = Buffer.from(
-          process.env.GOOGLE_APPLICATION_CREDENTIALS_BASE64,
-          'base64'
-        ).toString('utf-8');
-      } catch (error) {
-        console.error('Failed to decode base64 credentials:', error);
-      }
-    } else if (process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON) {
-      credentialsJson = process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
-    }
-
-    const credentials = credentialsJson
-      ? JSON.parse(credentialsJson)
-      : undefined;
-
-    const genAI = new GoogleGenAI({
-      vertexai: true,
-      project,
-      location,
-      googleAuthOptions: credentials
-        ? {
-            credentials: {
-              client_email: credentials.client_email,
-              private_key: credentials.private_key,
-            },
-          }
-        : undefined,
-    });
+    const genAI = new GoogleGenAI({ vertexai: true, ...geminiVertexConfig(location) });
 
     // Convert message history to new SDK format
     const history: Content[] = messages.slice(0, -1).map((msg: any) => ({

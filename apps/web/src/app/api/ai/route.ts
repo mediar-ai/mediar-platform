@@ -1,3 +1,4 @@
+import { geminiVertexToken } from '@/lib/gemini-vertex';
 // Force Vercel rebuild - clear cache issue
 import { validateDesktopToken } from '@/lib/auth/validateDesktopToken';
 import { createClient as createSupabaseClient } from '@supabase/supabase-js';
@@ -8,7 +9,6 @@ import {
   serverSideTools as knowledgeTools,
 } from '@/lib/server-tools/knowledge-tools';
 // DEPRECATED: workflow-editing-tools and dev-log-tools removed - TypeScript workflows use file-based editing on desktop
-import { SignJWT, importPKCS8 } from 'jose';
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 // Redis removed - desktop app uses Rust backend directly, this route is only for testing
@@ -47,57 +47,6 @@ async function trackLLMUsage(params: {
   } catch (e) {
     console.error('[LLM Tracking] Failed to track usage:', e);
   }
-}
-
-// Generate 1-hour Google OAuth access token for Vertex AI REST API
-async function generateVertexAccessToken(): Promise<string> {
-  const clientEmail = process.env.GOOGLE_CLIENT_EMAIL;
-  const privateKey = process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, '\n');
-
-  let credentials: { client_email: string; private_key: string; token_uri: string };
-
-  if (clientEmail && privateKey) {
-    credentials = {
-      client_email: clientEmail,
-      private_key: privateKey,
-      token_uri: 'https://oauth2.googleapis.com/token',
-    };
-  } else {
-    const credentialsBase64 = process.env.GOOGLE_APPLICATION_CREDENTIALS_BASE64;
-    if (!credentialsBase64) {
-      throw new Error('Missing Google credentials configuration');
-    }
-    credentials = JSON.parse(Buffer.from(credentialsBase64, 'base64').toString('utf-8'));
-    credentials.token_uri = credentials.token_uri || 'https://oauth2.googleapis.com/token';
-  }
-
-  const now = Math.floor(Date.now() / 1000);
-  const jwtKey = await importPKCS8(credentials.private_key, 'RS256');
-
-  const assertion = await new SignJWT({
-    scope: 'https://www.googleapis.com/auth/cloud-platform',
-  })
-    .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
-    .setIssuer(credentials.client_email)
-    .setSubject(credentials.client_email)
-    .setAudience(credentials.token_uri)
-    .setIssuedAt(now)
-    .setExpirationTime(now + 3600)
-    .sign(jwtKey);
-
-  const tokenResponse = await fetch(credentials.token_uri, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${assertion}`,
-  });
-
-  if (!tokenResponse.ok) {
-    const error = await tokenResponse.text();
-    throw new Error(`Token exchange failed: ${error}`);
-  }
-
-  const tokenData = await tokenResponse.json();
-  return tokenData.access_token;
 }
 
 // Call Vertex AI REST API directly with OAuth token
@@ -1636,13 +1585,12 @@ export async function POST(request: NextRequest) {
     }
 
     // Generate OAuth access token for Vertex AI REST API
-    const accessToken = await generateVertexAccessToken();
-    const project = process.env.GOOGLE_CLOUD_PROJECT || 'mediar-394022';
+    const { accessToken, project, location: defaultLocation } = await geminiVertexToken();
 
     // Gemini 3 requires global endpoint
     const mappedModel = getVertexModelName(sessionModel);
     const isGemini3 = mappedModel.includes('gemini-3');
-    const location = isGemini3 ? 'global' : (process.env.VERTEX_AI_LOCATION || 'us-central1');
+    const location = isGemini3 ? 'global' : defaultLocation;
 
     console.log(`[AI API] Using Vertex AI REST API (location: ${location}) for model: ${mappedModel}`);
 

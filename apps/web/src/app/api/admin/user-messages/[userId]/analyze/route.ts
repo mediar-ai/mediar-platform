@@ -1,3 +1,4 @@
+import { geminiVertexConfig, vertexGeneration } from '@/lib/gemini-vertex';
 import { NextRequest, NextResponse } from 'next/server';
 import { isMediarAdmin } from '@/lib/mediarAuth';
 import { GoogleGenAI } from '@google/genai';
@@ -34,28 +35,8 @@ export async function POST(
       return NextResponse.json({ error: 'Prompt is required' }, { status: 400 });
     }
 
-    // Initialize Gemini with global endpoint (required for Gemini 3)
-    if (!process.env.GOOGLE_APPLICATION_CREDENTIALS_BASE64) {
-      return NextResponse.json(
-        { error: 'Server configuration error: missing Google credentials' },
-        { status: 500 }
-      );
-    }
-
-    const credentialsJson = Buffer.from(
-      process.env.GOOGLE_APPLICATION_CREDENTIALS_BASE64,
-      'base64'
-    ).toString('utf-8');
-    const credentials = JSON.parse(credentialsJson);
-
-    const genAI = new GoogleGenAI({
-      vertexai: true,
-      project: process.env.GOOGLE_CLOUD_PROJECT || 'mediar-394022',
-      location: process.env.VERTEX_AI_LOCATION || 'us-central1',
-      googleAuthOptions: { credentials },
-    });
-
-    const modelName = 'gemini-2.5-pro';
+    const { model: modelName, location } = vertexGeneration('gemini-2.5-pro');
+    const genAI = new GoogleGenAI({ vertexai: true, ...geminiVertexConfig(location) });
 
     // Format user messages for context
     const formattedMessages = userMessages

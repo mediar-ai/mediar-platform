@@ -1,71 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI, Environment } from '@google/genai';
-import { getRedisClient } from '@/lib/redis-client';
+import { checkVisionRateLimit } from '@/lib/vision-rate-limit';
 import { trackLLMUsageAsync } from '@/lib/llm-tracking';
 
 // Vercel Pro: 5 minute timeout for computer use model
 export const maxDuration = 300;
 
-// Rate limits
-const RATE_LIMIT_IP_PER_MIN = 100;
-const RATE_LIMIT_GLOBAL_PER_MIN = 100;
-const RATE_LIMIT_GLOBAL_PER_DAY = 1000;
-
 // Model for computer use - the dedicated computer use model
 const COMPUTER_USE_MODEL = 'gemini-2.5-computer-use-preview-10-2025';
-
-/**
- * Check rate limits using Redis
- */
-async function checkRateLimit(ip: string): Promise<NextResponse | null> {
-  try {
-    const redis = await getRedisClient();
-    const now = Date.now();
-    const currentMinute = Math.floor(now / 60000);
-    const currentDay = Math.floor(now / 86400000);
-
-    const ipKey = `vision:computer-use:ip:${ip}:${currentMinute}`;
-    const globalMinKey = `vision:computer-use:global:min:${currentMinute}`;
-    const globalDayKey = `vision:computer-use:global:day:${currentDay}`;
-
-    const [ipCount, globalMinCount, globalDayCount] = await Promise.all([
-      redis.incr(ipKey),
-      redis.incr(globalMinKey),
-      redis.incr(globalDayKey),
-    ]);
-
-    if (ipCount === 1) await redis.expire(ipKey, 120);
-    if (globalMinCount === 1) await redis.expire(globalMinKey, 120);
-    if (globalDayCount === 1) await redis.expire(globalDayKey, 90000);
-
-    if (ipCount > RATE_LIMIT_IP_PER_MIN) {
-      console.log(`[Computer Use API] Rate limit exceeded for IP ${ip}`);
-      return NextResponse.json(
-        { error: 'Rate limit exceeded: max 10 requests per minute per IP' },
-        { status: 429 }
-      );
-    }
-
-    if (globalMinCount > RATE_LIMIT_GLOBAL_PER_MIN) {
-      return NextResponse.json(
-        { error: 'Rate limit exceeded: service is busy' },
-        { status: 429 }
-      );
-    }
-
-    if (globalDayCount > RATE_LIMIT_GLOBAL_PER_DAY) {
-      return NextResponse.json(
-        { error: 'Rate limit exceeded: daily limit reached' },
-        { status: 429 }
-      );
-    }
-
-    return null;
-  } catch (error) {
-    console.error('[Computer Use API] Rate limit check failed:', error);
-    return null;
-  }
-}
 
 /**
  * Function call from Gemini Computer Use model
@@ -139,7 +81,7 @@ export async function POST(request: NextRequest) {
     || request.headers.get('x-real-ip')
     || 'unknown';
 
-  const rateLimitResponse = await checkRateLimit(ip);
+  const rateLimitResponse = await checkVisionRateLimit('computer-use', ip);
   if (rateLimitResponse) {
     return rateLimitResponse;
   }
