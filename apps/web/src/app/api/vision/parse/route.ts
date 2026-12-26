@@ -2,75 +2,10 @@ import { geminiVertexConfig, vertexGeneration } from '@/lib/gemini-vertex';
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI, type ThinkingLevel } from '@google/genai';
 import { trackLLMUsageAsync } from '@/lib/llm-tracking';
-import { getRedisClient } from '@/lib/redis-client';
+import { checkVisionRateLimit } from '@/lib/vision-rate-limit';
 
 // Vercel Pro: 5 minute timeout for vision model
 export const maxDuration = 300;
-
-// Rate limits
-const RATE_LIMIT_IP_PER_MIN = 10;
-const RATE_LIMIT_GLOBAL_PER_MIN = 100;
-const RATE_LIMIT_GLOBAL_PER_DAY = 1000;
-
-/**
- * Check rate limits using Redis
- * Returns null if allowed, or error response if rate limited
- */
-async function checkRateLimit(ip: string): Promise<NextResponse | null> {
-  try {
-    const redis = await getRedisClient();
-    const now = Date.now();
-    const currentMinute = Math.floor(now / 60000);
-    const currentDay = Math.floor(now / 86400000);
-
-    const ipKey = `vision:ip:${ip}:${currentMinute}`;
-    const globalMinKey = `vision:global:min:${currentMinute}`;
-    const globalDayKey = `vision:global:day:${currentDay}`;
-
-    // Check all limits in parallel
-    const [ipCount, globalMinCount, globalDayCount] = await Promise.all([
-      redis.incr(ipKey),
-      redis.incr(globalMinKey),
-      redis.incr(globalDayKey),
-    ]);
-
-    // Set expiry on first increment (TTL: 2 min for minute keys, 25 hours for day key)
-    if (ipCount === 1) await redis.expire(ipKey, 120);
-    if (globalMinCount === 1) await redis.expire(globalMinKey, 120);
-    if (globalDayCount === 1) await redis.expire(globalDayKey, 90000);
-
-    // Check limits
-    if (ipCount > RATE_LIMIT_IP_PER_MIN) {
-      console.log(`[Vision API] Rate limit exceeded for IP ${ip}: ${ipCount}/${RATE_LIMIT_IP_PER_MIN} per minute`);
-      return NextResponse.json(
-        { error: 'Rate limit exceeded: max 10 requests per minute per IP' },
-        { status: 429 }
-      );
-    }
-
-    if (globalMinCount > RATE_LIMIT_GLOBAL_PER_MIN) {
-      console.log(`[Vision API] Global rate limit exceeded: ${globalMinCount}/${RATE_LIMIT_GLOBAL_PER_MIN} per minute`);
-      return NextResponse.json(
-        { error: 'Rate limit exceeded: service is busy, try again later' },
-        { status: 429 }
-      );
-    }
-
-    if (globalDayCount > RATE_LIMIT_GLOBAL_PER_DAY) {
-      console.log(`[Vision API] Daily rate limit exceeded: ${globalDayCount}/${RATE_LIMIT_GLOBAL_PER_DAY} per day`);
-      return NextResponse.json(
-        { error: 'Rate limit exceeded: daily limit reached, try again tomorrow' },
-        { status: 429 }
-      );
-    }
-
-    return null; // All limits OK
-  } catch (error) {
-    // If Redis fails, log and allow the request (fail open)
-    console.error('[Vision API] Rate limit check failed:', error);
-    return null;
-  }
-}
 
 /**
  * Vision element detected by AI vision model
@@ -173,7 +108,7 @@ export async function POST(request: NextRequest) {
     || 'unknown';
 
   // Check rate limits
-  const rateLimitResponse = await checkRateLimit(ip);
+  const rateLimitResponse = await checkVisionRateLimit('parse', ip);
   if (rateLimitResponse) {
     return rateLimitResponse;
   }
