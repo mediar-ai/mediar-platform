@@ -1,6 +1,6 @@
 import { geminiVertexConfig, vertexGeneration } from '@/lib/gemini-vertex';
 import { NextRequest, NextResponse } from 'next/server';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { trackLLMUsageAsync } from '@/lib/llm-tracking';
 import { getRedisClient } from '@/lib/redis-client';
 
@@ -223,6 +223,7 @@ export async function POST(request: NextRequest) {
         maxOutputTokens: 32768, // Vertex AI max for Gemini 3 Pro Preview
         responseMimeType: 'application/json',
         responseSchema: VISION_RESPONSE_SCHEMA,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
 
